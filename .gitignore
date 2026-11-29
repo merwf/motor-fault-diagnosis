@@ -1,0 +1,16 @@
+# Build outputs
+build/
+*.bin
+*.elf
+*.map
+
+# Secrets: Wi-Fi password, Blynk token
+secrets.h
+
+# Edge Impulse library zips
+*_inferencing.zip
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
