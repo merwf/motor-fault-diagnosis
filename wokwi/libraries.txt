@@ -1,0 +1,7 @@
+Adafruit MPU6050
+Adafruit INA219
+Adafruit SSD1306
+Adafruit GFX Library
+Adafruit Unified Sensor
+Adafruit BusIO
+Blynk
