@@ -1,16 +1,24 @@
-# Build outputs
+# Gizli bilgiler
+secrets.h
+
+# Derleme çıktıları
 build/
 *.bin
 *.elf
 *.map
+*.hex
 
-# Secrets: Wi-Fi password, Blynk token
-secrets.h
-
-# Edge Impulse library zips
+# Edge Impulse indirilen kütüphane arşivi
 *_inferencing.zip
 
-# OS files
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# İşletim sistemi / editör
 .DS_Store
 Thumbs.db
 desktop.ini
+.vscode/
+*.tmp
