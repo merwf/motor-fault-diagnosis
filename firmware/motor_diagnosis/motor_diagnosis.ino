@@ -3,7 +3,7 @@
   ESP32 ile DC motor arıza teşhisi — Gömülü Sistem Tasarımı projesi
 
   Sınıflar: NORMAL / AŞIRI YÜK / DENGESİZLİK / GEVŞEK MONTAJ
-  Sensörler: MPU6050 (titreşim, ~1 kHz) + INA219 (akım, ~100 Hz)
+  Sensörler: MPU6050 ya da MPU6500 (titreşim, ~1 kHz) + INA219 (akım, ~100 Hz)
   Çıktı:     OLED (SSD1306) + buzzer + Blynk bildirimi (sadece durum değişince)
 
   İki çalışma modu var (aşağıdaki AYARLAR bölümü):
@@ -26,7 +26,6 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <Adafruit_MPU6050.h>
 #include <Adafruit_INA219.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -34,12 +33,15 @@
 // =====================================================================
 //                               AYARLAR
 // =====================================================================
-#define WOKWI_SIM          1   // Wokwi: 1  | Gerçek kart: 0
-#define MODE_COLLECT       0   // 1: veri toplama  | 0: canlı teşhis
+#define WOKWI_SIM          0   // Wokwi: 1  | Gerçek kart: 0
+#define MODE_COLLECT       1   // 1: veri toplama  | 0: canlı teşhis
 #define USE_BLYNK          1   // secrets.h yoksa kendiliğinden kapanır
 
 #define SERIAL_BAUD        921600
-#define SAMPLE_HZ          1000    // MPU6050 okuma hızı
+// Motor gürültüsüne dayanıklı ayar: yavaş I2C + 500 Hz örnekleme.
+// Hat temizse 400000 / 1000 yapılabilir. Veri toplamaya başladıktan sonra DEĞİŞTİRMEYİN.
+#define I2C_HZ             100000UL
+#define SAMPLE_HZ          500     // ivme okuma hızı (Edge Impulse'ta da bu frekans görünür)
 #define WINDOW_MS          1000    // Bir sınıflandırma penceresi (Edge Impulse'taki window size ile AYNI olmalı)
 #define CURRENT_EVERY_N    10      // Akım her 10 örnekte bir okunur (100 Hz), arada son değer tekrar edilir
 #define N_AXES             4       // ax, ay, az, akim_mA
@@ -52,21 +54,28 @@
 #define PIN_AIN2           27
 #define PIN_STBY           14
 #define PIN_BUZZER         4
-#define PIN_BUTTON         0       // DevKit üzerindeki BOOT tuşu → motor hızını değiştirir
+#define PIN_BUTTON         13      // DevKit üzerindeki BOOT tuşu → motor hızını değiştirir
 #define PIN_SIM_CURRENT    34      // Sadece Wokwi: potansiyometre ile sahte akım
 
 #define BUZZER_ACTIVE_LOW  0       // Buzzer modülünüz LOW verince ötüyorsa 1 yapın
 
-// MPU6050
+// MPU6050 / MPU6500 (kartın üstünde MPU6050 yazsa da içinden MPU6500 çıkabiliyor; kod ikisini de destekler)
+// Veri toplamaya başladıktan sonra aralığı değiştirmeyin.
 #define MPU_ADDR           0x68
-#define ACC_RANGE          MPU6050_RANGE_4_G
-#define ACC_LSB_PER_G      8192.0f // ±4g için. ±8g'ye geçerseniz 4096 yapın
+#define ACC_RANGE_REG      0x10    // ±8g (0x08: ±4g, 0x18: ±16g)
+#define ACC_LSB_PER_G      4096.0f // ±8g için (±4g: 8192, ±16g: 2048)
+
+// I2C hata yönetimi. Hat kilitlenirse ESP32 sürücüsü okuma başına ~1 sn bekler; bu süre koddan kısaltılamıyor.
+// Bu yüzden donma fark edilince pencere atılır, hat ve sensör yeniden başlatılır.
+#define FREEZE_US          20000UL // Tek okuma bundan uzun sürerse "donma"
+#define MAX_CONSEC_ERRORS  5       // Art arda bu kadar hata = sensör koptu
+#define MAX_WINDOW_ERRORS  10      // Pencerede en fazla bu kadar hatalı okuma (%1) kabul edilir
 
 // Motor PWM (TB6612)
 #define PWM_FREQ_HZ        20000   // 20 kHz: duyulmaz
 #define PWM_RES_BITS       8
 #define PWM_CHANNEL        2       // 2.x çekirdek için LEDC kanalı (0 tone() ile çakışabilir)
-const uint8_t PWM_STEPS[] = {0, 40, 60, 80, 100};   // %; BOOT tuşu sırayla gezer
+const uint8_t PWM_STEPS[] = {0, 40, 60, 80};   // %; BOOT tuşu sırayla gezer. %100 çıkarıldı: I2C kesintisi çok artıyor
 
 // Kararlılık ve bildirim
 #define CONF_MIN           0.70f   // Bunun altındaki tahminler "emin değil" sayılır
@@ -124,17 +133,20 @@ struct Result {
 };
 
 // ---------------------------------------------------------------------
-Adafruit_MPU6050 mpu;
 Adafruit_INA219  ina219;
-Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+// Son iki değer: OLED çizerken ve çizdikten sonra I2C hızı. Yazılmazsa kütüphane hattı 100 kHz'e
+// düşürür ve 1 kHz örnekleme yetişmez.
+Adafruit_SSD1306 oled(128, 64, &Wire, -1, I2C_HZ, I2C_HZ);
 
 bool mpuOk = false, inaOk = false, oledOk = false;
+int  mpuId = -1;                                   // WHO_AM_I: 0x68 = MPU6050, 0x70 = MPU6500
 
 static float windowBuf[WINDOW_SAMPLES * N_AXES];   // Edge Impulse'ın beklediği sırayla: ax,ay,az,I,ax,ay,...
 
 uint8_t   pwmIdx = 0;
 bool      speedChangeRequested = false;
-uint32_t  overruns = 0, i2cErrors = 0;
+uint32_t  overruns = 0, i2cErrors = 0, busFaults = 0;
+uint8_t   consecErrors = 0;
 
 MotorState currentState   = ST_NORMAL;
 MotorState lastCandidate  = ST_UNKNOWN;
@@ -203,34 +215,134 @@ bool buttonPressed() {
   return pressed;
 }
 
-// MPU6050'den sadece ivmeyi (6 bayt) okur. Adafruit getEvent() 14 bayt okuduğu için 1 kHz'de yavaş kalır.
+bool mpuWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+int mpuReadReg(uint8_t reg) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return -1;
+  if (Wire.requestFrom((uint8_t)MPU_ADDR, (uint8_t)1) != 1) return -1;
+  return Wire.read();
+}
+
+// Adafruit_MPU6050 kimliği 0x68 olmayan çipi reddettiği için sensör doğrudan ayarlanıyor.
+// İki çipte de ivme 1 kHz'de güncellenir ve filtre en geniş ayardadır.
+bool mpuInit() {
+  mpuId = mpuReadReg(0x75);                           // WHO_AM_I
+  if (mpuId < 0) return false;
+  mpuWrite(0x6B, 0x80);                               // sıfırla
+  delay(100);
+  bool ok = mpuWrite(0x6B, 0x01);                     // uyandır
+  delay(50);
+  if (mpuId == 0x68) {                                // MPU6050
+    ok = mpuWrite(0x1A, 0x00) && ok;                  // DLPF 260 Hz
+    ok = mpuWrite(0x19, 7) && ok;                     // 8 kHz / (1+7) = 1 kHz
+  } else {                                            // MPU6500 ve benzerleri
+    ok = mpuWrite(0x1A, 0x01) && ok;                  // iç hız 1 kHz
+    ok = mpuWrite(0x19, 0) && ok;                     // bölme yok = 1 kHz
+    ok = mpuWrite(0x1D, 0x00) && ok;                  // ivme filtresi (ayrı yazmaç): en geniş
+  }
+  ok = mpuWrite(0x1C, ACC_RANGE_REG) && ok;
+  delay(50);
+  return ok;
+}
+
+// Beslemesi anlık kesilen sensör cevap vermeye devam eder ama ayarları sıfırlanmıştır (yanlış ölçek, uyku).
+bool mpuConfigOk() {
+  for (int i = 0; i < 2; i++)                         // tek okuma hatasını sıfırlanma sanma
+    if (mpuReadReg(0x1C) == ACC_RANGE_REG && mpuReadReg(0x6B) == 0x01) return true;
+  return false;
+}
+
+bool readAccel(float &ax, float &ay, float &az);   // aşağıda tanımlı
+
+// Kilitlenen I2C hattını açar ve sensörü yeniden ayarlar.
+bool busRecover() {
+  busFaults++;
+  Wire.end();
+  pinMode(PIN_SDA, INPUT_PULLUP);
+  digitalWrite(PIN_SCL, HIGH);
+  pinMode(PIN_SCL, OUTPUT_OPEN_DRAIN);
+  for (int i = 0; i < 9; i++) {                       // yarım kalan baytı bitirip SDA'yı bıraktır
+    digitalWrite(PIN_SCL, LOW);  delayMicroseconds(5);
+    digitalWrite(PIN_SCL, HIGH); delayMicroseconds(5);
+  }
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(I2C_HZ);
+  consecErrors = 0;
+  if (!mpuInit() || !mpuConfigOk()) return false;
+  // Sıfırlanan sensörün ilk ölçümleri hatalı olabiliyor (tek örneklik ~1 g sıçrama). Bunları at.
+  delay(100);
+  float a, b, c;
+  for (int i = 0; i < 20; i++) { readAccel(a, b, c); delay(1); }
+  return true;
+}
+
+// Sadece ivmeyi (6 bayt) okur, 1 kHz'e yetişmek için.
 bool readAccel(float &ax, float &ay, float &az) {
   Wire.beginTransmission(MPU_ADDR);
   Wire.write(0x3B);                                   // ACCEL_XOUT_H
   if (Wire.endTransmission(false) != 0) return false;
   if (Wire.requestFrom((uint8_t)MPU_ADDR, (uint8_t)6) != 6) return false;
-  int16_t x = (Wire.read() << 8) | Wire.read();
-  int16_t y = (Wire.read() << 8) | Wire.read();
-  int16_t z = (Wire.read() << 8) | Wire.read();
+  uint8_t b[6];
+  for (int i = 0; i < 6; i++) b[i] = Wire.read();
+  int16_t x = (int16_t)((b[0] << 8) | b[1]);
+  int16_t y = (int16_t)((b[2] << 8) | b[3]);
+  int16_t z = (int16_t)((b[4] << 8) | b[5]);
+  // Gürültü bazen hata bildirmeden boş hat okutuyor: baytlar 0x00 ya da 0xFF gelir, ivme ~0 g çıkar.
+  // Yerçekimi yüzünden gerçek ölçümün büyüklüğü ~1 g'dir; 0,25 g'nin altı bozuk okumadır.
+  const float minRaw = 0.25f * ACC_LSB_PER_G;
+  if ((float)x * x + (float)y * y + (float)z * z < minRaw * minRaw) return false;
   const float k = 9.80665f / ACC_LSB_PER_G;           // m/s^2
   ax = x * k; ay = y * k; az = z * k;
   return true;
 }
 
-float readCurrent_mA() {
+// Hatalı okumada false döner ve mA değişmez.
+bool readCurrent(float &mA) {
 #if WOKWI_SIM
-  return analogRead(PIN_SIM_CURRENT) * (600.0f / 4095.0f);   // pot: 0–600 mA
+  mA = analogRead(PIN_SIM_CURRENT) * (600.0f / 4095.0f);   // pot: 0–600 mA
+  return true;
 #else
-  return inaOk ? ina219.getCurrent_mA() : 0.0f;
+  float v = ina219.getCurrent_mA();
+  if (!ina219.success()) return false;
+  mA = v;
+  return true;
 #endif
 }
 
 // Tek örnek. Veri toplama ve canlı teşhis AYNI fonksiyonu kullanır → model eğitimde ne gördüyse sahada da onu görür.
-void readSample(uint32_t idx, float *out) {
+// Tek tük hatada önceki değer kalır. Hat donduysa ya da sensör koptuysa false döner: örnek kullanılmamalı.
+// 3 noktalı medyan: gürültünün I2C verisinde çevirdiği tek bitlik hataları (tek örneklik 0,25 g / 1 g
+// sıçramaları) siler. Veri toplama ve canlı teşhis aynı filtreyi kullandığı için model de bunu görür.
+static inline float med3(float a, float b, float c) {
+  return max(min(a, b), min(max(a, b), c));
+}
+
+bool readSample(uint32_t idx, float *out) {
   static float ax = 0, ay = 0, az = 0, cur = 0;
-  if (!readAccel(ax, ay, az)) i2cErrors++;           // hata olursa önceki değer kalır
-  if (idx % CURRENT_EVERY_N == 0) cur = readCurrent_mA();
-  out[0] = ax; out[1] = ay; out[2] = az; out[3] = cur;
+  static float h[3][2];                               // her eksenin son 2 ham değeri
+  static bool  hInit = false;
+  uint32_t t = micros();
+  bool ok = readAccel(ax, ay, az);
+  if (micros() - t <= FREEZE_US && idx % CURRENT_EVERY_N == 0) ok = readCurrent(cur) && ok;
+  if (ok) consecErrors = 0;
+  else { i2cErrors++; consecErrors++; }
+  const float raw[3] = {ax, ay, az};
+  for (int k = 0; k < 3; k++) {
+    if (!hInit) h[k][0] = h[k][1] = raw[k];
+    out[k] = med3(h[k][0], h[k][1], raw[k]);
+    h[k][0] = h[k][1];
+    h[k][1] = raw[k];
+  }
+  hInit = true;
+  out[3] = cur;
+  return micros() - t <= FREEZE_US && consecErrors < MAX_CONSEC_ERRORS;
 }
 
 // =====================================================================
@@ -436,6 +548,16 @@ void handleSerial() {
   }
 }
 
+#if MODE_COLLECT
+void collectScreen() {
+  char big[12], l3[22];
+  snprintf(big, sizeof(big), "PWM %%%u", PWM_STEPS[pwmIdx]);
+  if (busFaults) snprintf(l3, sizeof(l3), "Kesinti: %lu", (unsigned long)busFaults);
+  else           snprintf(l3, sizeof(l3), "%u Hz  ax,ay,az,mA", SAMPLE_HZ);
+  oledScreen("VERI TOPLAMA", big, "", l3, "Hiz 15 sn'de degisir");
+}
+#endif
+
 // =====================================================================
 //                                 SETUP
 // =====================================================================
@@ -447,19 +569,14 @@ void setup() {
   motorInit();
 
   Wire.begin(PIN_SDA, PIN_SCL);
-  Wire.setClock(400000);
+  Wire.setClock(I2C_HZ);
 
   oledOk = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
-  mpuOk  = mpu.begin(MPU_ADDR, &Wire);
-  if (mpuOk) {
-    mpu.setAccelerometerRange(ACC_RANGE);
-    mpu.setFilterBandwidth(MPU6050_BAND_260_HZ);   // DLPF geniş: motor frekansları kesilmesin
-    mpu.setSampleRateDivisor(7);                    // 8 kHz / (1+7) = 1 kHz
-  }
+  mpuOk  = mpuInit();
 #if !WOKWI_SIM
   inaOk = ina219.begin(&Wire);                      // varsayılan 32V/2A kalibrasyonu
 #endif
-  Wire.setClock(400000);                            // kütüphaneler saati değiştirmiş olabilir
+  Wire.setClock(I2C_HZ);                            // kütüphaneler saati değiştirmiş olabilir
 
   if (!mpuOk) {
     Serial.println(F("HATA: MPU6050 bulunamadi (0x68)"));
@@ -475,12 +592,13 @@ void setup() {
 #endif
 
 #if MODE_COLLECT
-  char l3[22];
-  snprintf(l3, sizeof(l3), "%u Hz  ax,ay,az,mA", SAMPLE_HZ);
-  oledScreen("VERI TOPLAMA", "PWM %0", "", l3, "BOOT: hizi degistir");
+  pwmIdx = 1;                                       // veri toplama %40 ile başlar
+  motorSetPercent(PWM_STEPS[pwmIdx]);
+  collectScreen();
 #else
   oledScreen("TESHIS", "HAZIR", "", "Pencere: 1 sn", "");
   blynkBegin();
+  Serial.printf("Ivme sensoru kimligi: 0x%02X\n", mpuId);
   printHelp();
 #if !BLYNK_ON
   Serial.println(F("Blynk kapali (secrets.h yok ya da USE_BLYNK=0)"));
@@ -493,6 +611,9 @@ void setup() {
 // =====================================================================
 #if MODE_COLLECT
 // Sürekli akış: her örnek bir satır. Forwarder frekansı kendisi algılar.
+// Motor gürültüsü ara sıra I2C hattını dondurur (~1 sn). Kod hattı toparlayıp devam eder, bozuk örnek
+// gönderilmez; veride kısa bir kesinti olur. Sayı OLED'de "Kesinti" olarak görünür.
+// Buzzer çalınmaz: breadboard'u titretip ivme verisini bozar.
 void loop() {
   static uint32_t next = micros();
   static uint32_t idx = 0;
@@ -502,36 +623,63 @@ void loop() {
   if ((int32_t)(micros() - next) > (int32_t)(10 * PERIOD_US)) next = micros();   // çok geride kaldıysa yeniden hizala
 
   float s[N_AXES];
-  readSample(idx++, s);
+  bool ok = readSample(idx, s);
+  // Saniyede bir, akım okunmayan bir örnekte sensör ayarı kontrolü
+  if (ok && idx % SAMPLE_HZ == 5) ok = mpuConfigOk();
+  idx++;
+  if (!ok) {                       // bozuk veri gönderme; hattı toparla ve devam et
+    while (!busRecover()) delay(200);
+    collectScreen();
+    next = micros();
+    return;
+  }
   Serial.printf("%.4f,%.4f,%.4f,%.1f\r\n", s[0], s[1], s[2], s[3]);
 
-  if (buttonPressed()) {           // OLED yenilemesi ~25 ms sürer; hızı kayıtlar ARASINDA değiştirin
-    changeSpeed(+1);
-    char big[12];
-    snprintf(big, sizeof(big), "PWM %%%u", PWM_STEPS[pwmIdx]);
-    oledScreen("VERI TOPLAMA", big, "", "1000 Hz  ax,ay,az,mA", "BOOT: hizi degistir");
+  // Tuş yerine: hız her 15 sn'de bir kendiliğinden değişir (%40 <-> %60).
+  // Böylece her 60 sn'lik kayıtta iki hız da bulunur.
+  static uint32_t lastSwitch = millis();
+  if (millis() - lastSwitch >= 15000UL) {
+    lastSwitch = millis();
+    pwmIdx = (pwmIdx == 1) ? 2 : 1;
+    motorSetPercent(PWM_STEPS[pwmIdx]);
+    collectScreen();
     next = micros();
   }
 }
 
 #else
-void captureWindow() {
+// false: pencere bozuk, sınıflandırılmamalı
+bool captureWindow() {
   uint32_t next = micros();
+  uint32_t errStart = i2cErrors;
   for (uint16_t i = 0; i < WINDOW_SAMPLES; i++) {
     while ((int32_t)(micros() - next) < 0) { }
     if ((int32_t)(micros() - next) > (int32_t)PERIOD_US) overruns++;
     next += PERIOD_US;
-    readSample(i, &windowBuf[i * N_AXES]);
+    if (!readSample(i, &windowBuf[i * N_AXES])) return false;
     if (buttonPressed()) speedChangeRequested = true;
   }
+  return i2cErrors - errStart <= MAX_WINDOW_ERRORS && mpuConfigOk();
 }
 
 void loop() {
   uint32_t t0 = millis();
-  captureWindow();
+  static uint8_t badWindows = 0;
+  bool windowOk = captureWindow();
 
-  if (speedChangeRequested) { speedChangeRequested = false; changeSpeed(+1); }
+  if (speedChangeRequested || (!windowOk && buttonPressed())) { speedChangeRequested = false; changeSpeed(+1); }
   handleSerial();
+
+  if (!windowOk) {                 // bozuk pencereyle tahmin yapma, son durum korunur
+    bool recovered = busRecover();
+    if (badWindows < 250) badWindows++;
+    Serial.printf("Pencere atildi: i2c_hata=%lu donma/kopma=%lu sensor=%s\n",
+                  (unsigned long)i2cErrors, (unsigned long)busFaults, recovered ? "duzeldi" : "YOK");
+    if (badWindows >= 3) oledError("Okuma hatasi");
+    blynkService();
+    return;
+  }
+  badWindows = 0;
 
   computeFeatures();
   uint32_t tc = micros();
@@ -551,11 +699,11 @@ void loop() {
 
   // Seri çıktı (raporda tablo için de kullanılabilir)
   Serial.printf("tahmin=%s guven=%.2f | durum=%s | rms=%.3f crest=%.2f I=%.1fmA | "
-                "siniflandirma=%luus dsp=%dms nn=%dms | gecikme=%lu i2c_hata=%lu | dongu=%lums\n",
+                "siniflandirma=%luus dsp=%dms nn=%dms | gecikme=%lu i2c_hata=%lu donma=%lu | dongu=%lums\n",
                 r.state == ST_UNKNOWN ? "?" : EI_LABELS[r.state], r.conf, EI_LABELS[currentState],
                 featRms, featCrest, featMeanI,
                 (unsigned long)classifyUs, lastDspMs, lastNnMs,
-                (unsigned long)overruns, (unsigned long)i2cErrors, (unsigned long)(millis() - t0));
+                (unsigned long)overruns, (unsigned long)i2cErrors, (unsigned long)busFaults, (unsigned long)(millis() - t0));
 
   blynkService();
   blynkPublish(r);
