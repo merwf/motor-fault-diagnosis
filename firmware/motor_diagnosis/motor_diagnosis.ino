@@ -22,7 +22,10 @@
 */
 
 // ---- Edge Impulse kütüphanesi gelince bu satırı açın (dosya adı projenizin adına göre değişir) ----
-// #include <motor-fault-diagnosis_inferencing.h>
+#include <motor-ariza_inferencing.h>
+#ifndef EI_CLASSIFIER_FREQUENCY
+#error "EI_CLASSIFIER_FREQUENCY tanimli degil"
+#endif
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -34,7 +37,7 @@
 //                               AYARLAR
 // =====================================================================
 #define WOKWI_SIM          0   // Wokwi: 1  | Gerçek kart: 0
-#define MODE_COLLECT       1   // 1: veri toplama  | 0: canlı teşhis
+#define MODE_COLLECT       0   // 1: veri toplama  | 0: canlı teşhis
 #define USE_BLYNK          1   // secrets.h yoksa kendiliğinden kapanır
 
 #define SERIAL_BAUD        921600
@@ -79,7 +82,10 @@ const uint8_t PWM_STEPS[] = {0, 40, 60, 80};   // %; BOOT tuşu sırayla gezer. 
 
 // Kararlılık ve bildirim
 #define CONF_MIN           0.70f   // Bunun altındaki tahminler "emin değil" sayılır
-#define CONFIRM_WINDOWS    2       // Durum değişimi için art arda kaç pencere aynı sonucu vermeli
+#define VOTE_WINDOWS       10      // Çoğunluk oylaması: son kaç pencereye bakılır (~11 sn)
+#define VOTE_MIN           7       // Durum değişimi için bu pencerelerin en az kaçı aynı sınıfı demeli
+#define MOTOR_ON_MA        50.0f   // Ortalama akım bunun altındaysa motor duruyor sayılır, teşhis yapılmaz
+#define LIVE_START_PWM_IDX 2       // Canlı modda açılış hızı: PWM_STEPS[2] = %60 (demo hızı)
 #define BLYNK_EVENT_CODE   "motor_fault"  // Blynk şablonundaki Event code ile aynı olmalı
 #define EVENT_MIN_GAP_MS   10000UL // İki bildirim arası en az 10 sn (Blynk sınırı 5 sn)
 #define MAX_EVENTS_PER_BOOT 60     // Günlük 100 olay kotasını korumak için
@@ -510,13 +516,34 @@ Result classifyWindow() {
 }
 #endif
 
-// Tek pencerelik titremeleri ve düşük güvenli tahminleri filtreler
+// Çoğunluk oylaması: son VOTE_WINDOWS pencerenin en az VOTE_MIN tanesi aynı sınıfı
+// (en az CONF_MIN güvenle) verirse durum değişir. Tek tük hatalı pencereler ekrana yansımaz.
+MotorState voteBuf[VOTE_WINDOWS];
+uint8_t    voteIdx = 0, voteFill = 0;
+
+void resetVotes() { voteIdx = 0; voteFill = 0; }
+
+MotorState voteLeader(uint8_t &count) {
+  uint8_t c[ST_COUNT] = {0};
+  for (uint8_t i = 0; i < voteFill; i++)
+    if (voteBuf[i] != ST_UNKNOWN) c[voteBuf[i]]++;
+  MotorState best = ST_UNKNOWN;
+  count = 0;
+  for (uint8_t s = 0; s < ST_COUNT; s++)
+    if (c[s] > count) { count = c[s]; best = (MotorState)s; }
+  return best;
+}
+
 void updateState(const Result &r) {
   MotorState cand = (r.conf >= CONF_MIN) ? r.state : ST_UNKNOWN;
-  streak = (cand == lastCandidate) ? min<uint8_t>(streak + 1, 250) : 1;
-  lastCandidate = cand;
+  voteBuf[voteIdx] = cand;
+  voteIdx = (voteIdx + 1) % VOTE_WINDOWS;
+  if (voteFill < VOTE_WINDOWS) voteFill++;
 
-  if (cand != ST_UNKNOWN && cand != currentState && streak >= CONFIRM_WINDOWS) {
+  uint8_t n;
+  MotorState lead = voteLeader(n);
+  if (lead != ST_UNKNOWN && lead != currentState && n >= VOTE_MIN) {
+    cand = lead;
     currentState = cand;
     if (cand != ST_NORMAL) beep(3, 80);
     blynkOnStateChange(cand);
@@ -596,6 +623,8 @@ void setup() {
   motorSetPercent(PWM_STEPS[pwmIdx]);
   collectScreen();
 #else
+  pwmIdx = LIVE_START_PWM_IDX;                      // canlı mod demo hızıyla başlar
+  motorSetPercent(PWM_STEPS[pwmIdx]);
   oledScreen("TESHIS", "HAZIR", "", "Pencere: 1 sn", "");
   blynkBegin();
   Serial.printf("Ivme sensoru kimligi: 0x%02X\n", mpuId);
@@ -682,6 +711,20 @@ void loop() {
   badWindows = 0;
 
   computeFeatures();
+
+  // Motor duruyorsa (pil çıkık ya da PWM %0) teşhis yapma: model bu durumu hiç görmedi
+  if (featMeanI < MOTOR_ON_MA) {
+    resetVotes();
+    currentState = ST_NORMAL;
+    char hs[22], ls[22];
+    snprintf(hs, sizeof(hs), "PWM %%%-3u  Blynk:%s", PWM_STEPS[pwmIdx], blynkReady() ? "OK" : "--");
+    snprintf(ls, sizeof(ls), "Akim: %.0f mA", featMeanI);
+    oledScreen(hs, "MOTOR", "DURUYOR", "Teshis yapilmiyor", ls);
+    Serial.printf("motor duruyor | I=%.1fmA | rms=%.3f\n", featMeanI, featRms);
+    blynkService();
+    return;
+  }
+
   uint32_t tc = micros();
   Result r = classifyWindow();
   uint32_t classifyUs = micros() - tc;
@@ -692,12 +735,21 @@ void loop() {
   char header[22], l3[22], l4[22];
   snprintf(header, sizeof(header), "PWM %%%-3u  Blynk:%s", PWM_STEPS[pwmIdx], blynkReady() ? "OK" : "--");
   if (r.state == ST_UNKNOWN)       snprintf(l3, sizeof(l3), "Tahmin: emin degil");
-  else if (r.state != currentState) snprintf(l3, sizeof(l3), "Aday:%-9.9s %%%d", OLED_L1[r.state], (int)(r.conf * 100));
-  else                             snprintf(l3, sizeof(l3), "Guven: %%%d", (int)(r.conf * 100));
+  else {
+    uint8_t vn;
+    MotorState vl = voteLeader(vn);
+    if (vl != ST_UNKNOWN && vl != currentState)
+      snprintf(l3, sizeof(l3), "Aday:%-9.9s %u/%u", OLED_L1[vl], (unsigned)vn, (unsigned)VOTE_WINDOWS);
+    else
+      snprintf(l3, sizeof(l3), "Guven: %%%d  Oy:%u/%u", (int)(r.conf * 100), (unsigned)vn, (unsigned)VOTE_WINDOWS);
+  }
   snprintf(l4, sizeof(l4), "Akim: %.0f mA", featMeanI);
   oledScreen(header, OLED_L1[currentState], OLED_L2[currentState], l3, l4);
 
   // Seri çıktı (raporda tablo için de kullanılabilir)
+  uint8_t voteN;
+  MotorState voteL = voteLeader(voteN);
+  Serial.printf("oy=%s %u/%u | ", voteL == ST_UNKNOWN ? "?" : EI_LABELS[voteL], (unsigned)voteN, (unsigned)VOTE_WINDOWS);
   Serial.printf("tahmin=%s guven=%.2f | durum=%s | rms=%.3f crest=%.2f I=%.1fmA | "
                 "siniflandirma=%luus dsp=%dms nn=%dms | gecikme=%lu i2c_hata=%lu donma=%lu | dongu=%lums\n",
                 r.state == ST_UNKNOWN ? "?" : EI_LABELS[r.state], r.conf, EI_LABELS[currentState],
