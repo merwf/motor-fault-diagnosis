@@ -39,7 +39,7 @@ Sonuç OLED ekranda gösterilir, arıza durumunda buzzer çalar ve telefona Blyn
 
 ## Proje durumu
 
-*Son güncelleme: 21.12.2026*
+*Son güncelleme: 22.12.2026*
 
 | # | İş | Durum |
 |---|---|---|
@@ -53,7 +53,7 @@ Sonuç OLED ekranda gösterilir, arıza durumunda buzzer çalar ve telefona Blyn
 | 7 | Model eğitimi (Spectral Analysis + NN, int8) | ✅ Tamamlandı: 7 sürüm denendi, son model v7 ([ayrıntılar](#model)) |
 | 8 | Demo düzeneğine kalibrasyon | ✅ Tamamlandı ([ayrıntılar](#kurulum-kalibrasyonu)) |
 | 9 | Modeli karta gömme, canlı test | ✅ Tamamlandı ([ayrıntılar](#kart-üzerinde-çalıştırma)) |
-| 10 | Blynk bildirimi | ⏳ Sırada |
+| 10 | Blynk bildirimi | ✅ Tamamlandı ([ayrıntılar](#blynk-kurulumu)) |
 | 11 | Yedek demo videosu, rapor ve demo provası | ⏳ |
 
 ## Klasör yapısı
@@ -149,7 +149,35 @@ Copy-Item firmware\motor_diagnosis\secrets.h.example firmware\motor_diagnosis\se
 
 `secrets.h` yoksa kod Blynk olmadan çalışır.
 
-**Blynk şablonu (planlanan, henüz kurulmadı):** `V0` String (durum), `V1` Integer (güven %), `V2` Double (akım mA), event code `motor_fault`.
+### Blynk kurulumu
+
+Blynk Console'da `motorAriza` adında bir şablon (ESP32, WiFi) ve bu şablondan bir cihaz oluşturuldu. `secrets.h` içindeki `BLYNK_TEMPLATE_ID`, `BLYNK_TEMPLATE_NAME` ve `BLYNK_AUTH_TOKEN`, cihaz sayfasındaki *Firmware configuration* kutusundan kopyalanır.
+
+| Datastream | Pin | Tip | Not |
+|---|---|---|---|
+| `durum` | V0 | String | Teşhis metni |
+| `guven` | V1 | Integer | 0–100 (%) |
+| `akim` | V2 | Double | mA. Max değeri motor akımından (~300–400 mA) yüksek olmalı. Varsayılan 1 kalırsa değerler sınırlanır |
+
+| Event | Ayar |
+|---|---|
+| Event code | `motor_fault` (kodda bu yazımla geçer) |
+| Tip | Critical |
+| Bildirim | Push, cihaz sahibine (Blynk IoT telefon uygulaması) |
+| Limits | Varsayılan "once per **1 hour**" idi, en kısa süreye düşürüldü (bkz. aşağıdaki not) |
+
+**Wi-Fi:**
+- ESP32 yalnızca **2.4 GHz** ağlara bağlanır.
+- Yurt ve okul ağları tarayıcıda giriş sayfası istediği için ESP32 bu ağlara bağlanamıyor. Bu yüzden **telefonun hotspot'u** kullanılıyor (mobil veri açık olmalı).
+- Hotspot adında Türkçe karakter (İ, ğ…) olmamalı.
+
+**Test (22.12):**
+- Cihaz Blynk Console'da **Online** göründü, OLED'in 1. satırında `Blynk: ok` yazdı.
+- Motor %60'ta dönerken silgiyle aşırı yük verildi. Ekran AŞIRI YÜK'e geçti, buzzer çaldı ve telefona `motor_fault` bildirimi geldi (açıklama: *Motor durumu: AŞIRI YÜK*).
+- **İnternet kesilme testi:** Motor dönerken hotspot kapatıldı. OLED'deki değerler güncellenmeye devam etti, aşırı yük tanındı ve buzzer çaldı. Hotspot açılınca kart reset atmadan yaklaşık 5 sn içinde yeniden bağlandı (`Blynk: ok`) ve sonraki arızada bildirim geldi.
+- Bağlantı yokken oluşan arızanın bildirimi, internet geri gelince **sonradan gönderilmedi** (bkz. [Sınırlamalar](#sınırlamalar)).
+
+> **Not:** İlk testte yalnızca ilk bildirim geldi, sonrakiler gelmedi. Sebep, event'in *Limits* ayarındaki varsayılan "saatte en fazla bir kez" sınırıydı. Kodda hata yoktu. Sınır en kısa süreye düşürülünce bildirimler tekrar gelmeye başladı.
 
 ## Firmware
 
@@ -214,8 +242,8 @@ Her örnek iki modda da **aynı fonksiyonla** okunur (`readSample`). Böylece mo
 - **Motor duruyor kuralı:** Penceredeki ortalama akım 50 mA'in altındaysa (pil çıkık ya da PWM %0) model çalıştırılmaz, ekranda **MOTOR DURUYOR** yazar, buzzer çalmaz. Model "motor kapalı" durumunu hiç görmediği için bu durumda rastgele arıza gösteriyordu.
 - **Çoğunluk oylaması:** Durumun değişmesi için son 10 pencerenin en az 7'sinin aynı sınıfı en az %70 güvenle vermesi gerekir. Tek tük hatalı pencereler ekrana yansımaz. Bedeli, arıza oluştuktan sonra ekranın değişmesinin ~7–8 sn sürmesidir. OLED'in 3. satırı oylamayı gösterir (`Aday:DENGE- 5/10`).
   - İlk sürümde "art arda 2 pencere" kuralı vardı. Kart üzerinde normal çalışan motor bu kuralla sık sık dengesizliğe atladığı için oylamaya geçildi.
-- Arızaya geçişte buzzer 3 kez öter. Bildirim yalnızca arızaya geçişte gönderilir. İki bildirim arasında en az 10 sn vardır ve açılış başına en fazla 60 bildirim gönderilir (Blynk ücretsiz planı günde 100 olayla sınırlı).
-- İnternet yoksa sistem OLED ve buzzer ile çalışmaya devam eder.
+- Arızaya geçişte buzzer 3 kez öter. Bildirim (`Blynk.logEvent("motor_fault", ...)`) yalnızca arızaya geçişte gönderilir. İki bildirim arasında en az 10 sn vardır ve açılış başına en fazla 60 bildirim gönderilir (Blynk ücretsiz planı günde 100 olayla sınırlı). Blynk tarafındaki event limiti de ayrıca uygulanır (bkz. [Blynk kurulumu](#blynk-kurulumu)).
+- İnternet yoksa sistem OLED ve buzzer ile çalışmaya devam eder (22.12'de hotspot kapatılarak denendi, bkz. [Blynk kurulumu](#blynk-kurulumu)).
 - Seri komutlar (921600 baud): `0`–`3` sınıfı zorlar (test için), `a` otomatiğe döner, `+`/`-` motor hızını değiştirir, `h` yardım.
 - Çıktı satırı: `oy | tahmin guven | durum | rms crest I | siniflandirma dsp nn | gecikme i2c_hata donma | dongu`.
 
@@ -438,6 +466,7 @@ Int8 sürüm float32'ye göre sinir ağında daha hızlı (1 ms / 6 ms) ve flash
 - **Hız:** %40'ta normal çalışma aşırı yük olarak sınıflandırılıyor. Demo %60 sabit hızda yapılıyor.
 - **Gevşek montaj:** Üç yöntem denendi: motoru titreşen bir telefonun üstüne koymak, motoru sadece arka ucundan bantlamak, motoru havada elle gevşekçe tutmak. İlk ikisinde ivme spektrumu normalden ayırt edilemedi. Üçüncüsünde model bu sınıfı tanıdı ama başka sınıflarla karışıklığa yol açtı (v6'da normalin %37'si gevşek sanıldı). Sınıf son modelden çıkarıldı.
 - **Tepki süresi:** Çoğunluk oylaması nedeniyle arıza ekrana ~7–8 sn sonra yansıyor.
+- **Çevrimdışı bildirim:** Bildirim yalnızca arızaya geçiş anında gönderiliyor. O anda internet yoksa bildirim kayboluyor, bağlantı gelince tekrar denenmiyor.
 - **Motor durumu değişkenliği:** Aynı motorun akım imzası günden güne değişebildi (sivri inişlerin kaybolması). Uzun süreli kullanımda yeniden kalibrasyon gerekebilir.
 
 ## Çıkarılan dersler
@@ -448,6 +477,7 @@ Int8 sürüm float32'ye göre sinir ağında daha hızlı (1 ms / 6 ms) ve flash
 - **Sınıf sayısını azaltmak tek başına çözüm değil.** v6'da "arıza var mı" açısından bakıldığında bile normalin %57'si yanlış alarm veriyordu. Asıl iyileşme kalibrasyondan geldi.
 - **Sistemin sessizce eski koda dönmesine karşı derleme zamanı kontrolü eklenmeli** (`#error`).
 - **Kart üzerindeki karar kuralı en az model kadar önemli.** Aynı model "art arda 2 pencere" kuralıyla kararsız, "10'da 7" oylamasıyla kararlı çalıştı.
+- **Bildirim gelmiyorsa önce platformun ayarlarına bakılmalı.** Blynk'in varsayılan event limiti saatte bir bildirimdi. Kod doğru çalışırken ikinci bildirim gelmedi. Sorun cihazın *Notifications & Events* kaydından anlaşıldı: 14:33'ten sonra hiç event düşmemişti.
 
 ## Motor gürültüsü ve alınan önlemler
 
