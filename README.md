@@ -175,7 +175,7 @@ Blynk Console'da `motorAriza` adında bir şablon (ESP32, WiFi) ve bu şablondan
 - Cihaz Blynk Console'da **Online** göründü, OLED'in 1. satırında `Blynk: ok` yazdı.
 - Motor %60'ta dönerken silgiyle aşırı yük verildi. Ekran AŞIRI YÜK'e geçti, buzzer çaldı ve telefona `motor_fault` bildirimi geldi (açıklama: *Motor durumu: AŞIRI YÜK*).
 - **İnternet kesilme testi:** Motor dönerken hotspot kapatıldı. OLED'deki değerler güncellenmeye devam etti, aşırı yük tanındı ve buzzer çaldı. Hotspot açılınca kart reset atmadan yaklaşık 5 sn içinde yeniden bağlandı (`Blynk: ok`) ve sonraki arızada bildirim geldi.
-- Bağlantı yokken oluşan arızanın bildirimi, internet geri gelince **sonradan gönderilmedi** (bkz. [Sınırlamalar](#sınırlamalar)).
+- Bağlantı yokken oluşan arızanın bildirimi, internet geri gelince **sonradan gönderilmedi**, çünkü motor bağlantı gelmeden normale dönmüştü (bkz. [Sınırlamalar](#sınırlamalar)).
 
 > **Not:** İlk testte yalnızca ilk bildirim geldi, sonrakiler gelmedi. Sebep, event'in *Limits* ayarındaki varsayılan "saatte en fazla bir kez" sınırıydı. Kodda hata yoktu. Sınır en kısa süreye düşürülünce bildirimler tekrar gelmeye başladı.
 
@@ -466,7 +466,7 @@ Int8 sürüm float32'ye göre sinir ağında daha hızlı (1 ms / 6 ms) ve flash
 - **Hız:** %40'ta normal çalışma aşırı yük olarak sınıflandırılıyor. Demo %60 sabit hızda yapılıyor.
 - **Gevşek montaj:** Üç yöntem denendi: motoru titreşen bir telefonun üstüne koymak, motoru sadece arka ucundan bantlamak, motoru havada elle gevşekçe tutmak. İlk ikisinde ivme spektrumu normalden ayırt edilemedi. Üçüncüsünde model bu sınıfı tanıdı ama başka sınıflarla karışıklığa yol açtı (v6'da normalin %37'si gevşek sanıldı). Sınıf son modelden çıkarıldı.
 - **Tepki süresi:** Çoğunluk oylaması nedeniyle arıza ekrana ~7–8 sn sonra yansıyor.
-- **Çevrimdışı bildirim:** Bildirim yalnızca arızaya geçiş anında gönderiliyor. O anda internet yoksa bildirim kayboluyor, bağlantı gelince tekrar denenmiyor.
+- **Çevrimdışı bildirim:** İnternet yokken oluşan arıza, bağlantı gelmeden biterse bildirimi hiç gönderilmiyor. Arıza hâlâ sürüyorsa bekleyen bildirim bağlantı gelince gönderiliyor (22.12'de denendi: kart çevrimiçi olduktan 2 sn sonra).
 - **Motor durumu değişkenliği:** Aynı motorun akım imzası günden güne değişebildi (sivri inişlerin kaybolması). Uzun süreli kullanımda yeniden kalibrasyon gerekebilir.
 
 ## Çıkarılan dersler
