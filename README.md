@@ -39,7 +39,7 @@ Sonuç OLED ekranda gösterilir, arıza durumunda buzzer çalar ve telefona Blyn
 
 ## Proje durumu
 
-*Son güncelleme: 22.12.2026*
+*Son güncelleme: 23.12.2026*
 
 | # | İş | Durum |
 |---|---|---|
@@ -53,8 +53,8 @@ Sonuç OLED ekranda gösterilir, arıza durumunda buzzer çalar ve telefona Blyn
 | 7 | Model eğitimi (Spectral Analysis + NN, int8) | ✅ Tamamlandı: 7 sürüm denendi, son model v7 ([ayrıntılar](#model)) |
 | 8 | Demo düzeneğine kalibrasyon | ✅ Tamamlandı ([ayrıntılar](#kurulum-kalibrasyonu)) |
 | 9 | Modeli karta gömme, canlı test | ✅ Tamamlandı ([ayrıntılar](#kart-üzerinde-çalıştırma)) |
-| 10 | Blynk bildirimi | ✅ Tamamlandı ([ayrıntılar](#blynk-kurulumu)) |
-| 11 | Yedek demo videosu, rapor ve demo provası | ⏳ |
+| 10 | Blynk bildirimi, web ve telefon paneli | ✅ Tamamlandı ([ayrıntılar](#blynk-kurulumu)) |
+| 11 | Yedek demo videosu, rapor ve demo provası | ✅ Tamamlandı ([prova sonucu](#kart-üzerindeki-test)) |
 
 ## Klasör yapısı
 
@@ -77,6 +77,7 @@ motor-fault-diagnosis/
         ├── 02-gurultu/             # Gürültü sorunu: önce / sonra seri çıktıları
         ├── 03-veri-toplama/        # Forwarder, veri seti, ham kayıtlar, kayıt ayarları
         ├── 04-model/               # Model denemeleri, v7 sonuçları, live classification, derleme
+        ├── 05-blynk/               # Bildirimler, web ve telefon paneli
         └── edge-impulse-prova/     # Telefon provası ekran görüntüleri
 ```
 
@@ -99,7 +100,7 @@ motor-fault-diagnosis/
 
 **Mekanik yerleşim:**
 - Motor platforma alttan çift taraflı bant, üstten 2 tur bantla bağlı.
-- **Demo düzeneği 19.12'de son haline getirildi ve fotoğraflandı.** Model bu düzeneğe göre kalibre edildiği için demoya kadar motora, bantlara, MPU'ya ve platformun masadaki yerine dokunulmuyor.
+- **Demo düzeneği 19.12'de son haline getirildi ve fotoğraflandı.** Model bu düzeneğe göre kalibre edildiği için demoya kadar motora, bantlara, MPU'ya ve platformun masadaki yerine dokunulmadı.
 - MPU **motorun gövdesinde değil, motorun hemen yanındaki platformda** duruyor (altında elektrik bandı, sıcak silikonla sabit). Nedeni aşağıda.
 - MPU kabloları karttan 2–3 cm sonra platforma bantlı.
 
@@ -172,12 +173,31 @@ Blynk Console'da `motorAriza` adında bir şablon (ESP32, WiFi) ve bu şablondan
 - Hotspot adında Türkçe karakter (İ, ğ…) olmamalı.
 
 **Test (22.12):**
-- Cihaz Blynk Console'da **Online** göründü, OLED'in 1. satırında `Blynk: ok` yazdı.
+- Cihaz Blynk Console'da **Online** göründü, OLED'in 1. satırında `Blynk: OK` yazdı.
 - Motor %60'ta dönerken silgiyle aşırı yük verildi. Ekran AŞIRI YÜK'e geçti, buzzer çaldı ve telefona `motor_fault` bildirimi geldi (açıklama: *Motor durumu: AŞIRI YÜK*).
-- **İnternet kesilme testi:** Motor dönerken hotspot kapatıldı. OLED'deki değerler güncellenmeye devam etti, aşırı yük tanındı ve buzzer çaldı. Hotspot açılınca kart reset atmadan yaklaşık 5 sn içinde yeniden bağlandı (`Blynk: ok`) ve sonraki arızada bildirim geldi.
+- **İnternet kesilme testi:** Motor dönerken hotspot kapatıldı. OLED'deki değerler güncellenmeye devam etti, aşırı yük tanındı ve buzzer çaldı. Hotspot açılınca kart reset atmadan yaklaşık 5 sn içinde yeniden bağlandı (`Blynk: OK`) ve sonraki arızada bildirim geldi.
 - Bağlantı yokken oluşan arızanın bildirimi, internet geri gelince **sonradan gönderilmedi**, çünkü motor bağlantı gelmeden normale dönmüştü (bkz. [Sınırlamalar](#sınırlamalar)).
+- İkinci denemede arıza bağlantı gelene kadar sürdürüldü. Bekleyen bildirim, kart çevrimiçi olduktan **2 sn sonra** gönderildi.
+
+| Telefona gelen bildirimler | Kesinti sonrası gönderilen bildirim (Blynk olay kaydı) |
+|---|---|
+| <img src="report/figures/05-blynk/01-telefon-bildirimleri.jpg" width="320" alt="Telefon bildirimleri"> | <img src="report/figures/05-blynk/02-kesinti-sonrasi-bildirim.png" width="320" alt="Kesinti sonrası bildirim"> |
 
 > **Not:** İlk testte yalnızca ilk bildirim geldi, sonrakiler gelmedi. Sebep, event'in *Limits* ayarındaki varsayılan "saatte en fazla bir kez" sınırıydı. Kodda hata yoktu. Sınır en kısa süreye düşürülünce bildirimler tekrar gelmeye başladı.
+
+**Paneller:** Durum, güven ve akım hem web hem telefon panelinde canlı izlenir. Blynk'te bu iki panel ayrı tasarlanır, web'de yapılan düzen telefona geçmez.
+
+<p align="center">
+  <img src="report/figures/05-blynk/03-web-paneli-asiri-yuk.png" width="460" alt="Web paneli, aşırı yük">
+</p>
+
+| NORMAL | AŞIRI YÜK | DENGESİZLİK |
+|---|---|---|
+| <img src="report/figures/05-blynk/04-telefon-paneli-normal.jpg" width="220" alt="Telefon paneli normal"> | <img src="report/figures/05-blynk/05-telefon-paneli-asiri-yuk.jpg" width="220" alt="Telefon paneli aşırı yük"> | <img src="report/figures/05-blynk/06-telefon-paneli-dengesizlik.jpg" width="220" alt="Telefon paneli dengesizlik"> |
+
+Telefon uygulaması akımı amper olarak gösteriyor (0.32 A = 320 mA).
+
+> **Mesaj kotası:** Kart her pencerede 3 değer gönderdiği için saatte yaklaşık 9 700 mesaj harcar. Kullanılan ücretsiz hesapta sınır 30 günde 100 000 mesajdır. Kullanılmadığında kartın bağlantısı kesilmelidir.
 
 ## Firmware
 
@@ -322,6 +342,8 @@ Bütün sürümlerde validation doğruluğu %96–99 çıktı. Ama **ayrı bir k
 | *(deneme)* | Eski kayıtlar kapatılıp yalnızca yeni düzenek verisiyle eğitim | — | Düştü, geri alındı |
 | **v7** | v7a ile aynı veri ve ayarlar, yeniden eğitim (**karttaki model**) | %99.5 | **%79.3 (int8)** |
 
+v1–v6 dört sınıflıdır ve test kümelerinde demo düzeneği kayıtları yoktur. v7a ve v7 üç sınıflıdır ve bu kayıtları içerir. Bu yüzden %51.6'dan %79.3'e çıkış tek başına modelin iyileşmesi olarak okunmamalıdır.
+
 v7a ile v7 arasındaki fark yalnızca eğitimin rastgele başlangıcından kaynaklanıyor, veri ve ayarlar aynı.
 
 İlk denemelerden kanıtlar:
@@ -376,12 +398,6 @@ Denemelerden çıkan ana bulgu: **Motoru söküp takmanın titreşimde yarattı�
 
 Bu yüzden demo düzeneği son haline getirilip sabitlendi ve bu düzenekten sınıf başına 2 eğitim kaydı eklendi ("kalibrasyon"). Test kayıtları ayrı bir oturumda alındı. Bu, endüstride sensörün her makineye ayrı kalibre edilmesine benzer bir yaklaşımdır.
 
-<!-- Demo düzeneği fotoğrafları eklenince bu bloğu açın:
-| Üstten | Yandan | Geniş açı |
-|---|---|---|
-| ![üstten](report/figures/04-model/demo-duzenegi-ustten.jpg) | ![yandan](report/figures/04-model/demo-duzenegi-yandan.jpg) | ![geniş](report/figures/04-model/demo-duzenegi-genis.jpg) |
--->
-
 ### Live classification (Edge Impulse, ertesi gün)
 
 20 sn'lik canlı kayıtlar, motor %40 ↔ %60 arasında değişirken:
@@ -434,7 +450,8 @@ Int8 sürüm float32'ye göre sinir ağında daha hızlı (1 ms / 6 ms) ve flash
 
 - Motor %60'ta, pervane temizken ekran **NORMAL**'de sabit kaldı.
 - Pervaneye ağırlık takılınca **DENGESİZLİK**, silgiyle bastırılınca **AŞIRI YÜK** doğru tanındı ve buzzer çaldı.
-- Deneme sayıları ve her geçişin tepki süresi yedek demo videosu çekilirken ölçülecek.
+- Demo provasında üç durum da videoya çekildi. Video dışında yapılan 3 aşırı yük denemesinin 3'ü de doğru tanındı.
+- Dengesizlik için ağırlık takılırken pervane elle kısa süre durdurulursa ekran önce AŞIRI YÜK gösterip sonra DENGESİZLİK'e geçebiliyor. Pervane o anda gerçekten frenlendiği için bu beklenen bir davranıştır.
 
 **Demo düzeneği çalışırken** (motor %60'ta, MPU motorun yanındaki platformda):
 
@@ -458,7 +475,7 @@ Int8 sürüm float32'ye göre sinir ağında daha hızlı (1 ms / 6 ms) ve flash
 |---|---|
 | ![Normal → aşırı yük](report/figures/04-model/25-gecis-normal-asiri-yuk.gif) | ![Aşırı yük → dengesizlik](report/figures/04-model/26-gecis-asiri-yuk-dengesizlik.gif) |
 
-> Kart üzerindeki sonuç bir doğruluk yüzdesi olarak değil, "demo testlerinde tüm denemeler doğru sınıflandırıldı (N deneme)" olarak raporlanacak. Binlerce pencerelik test ölçümü yukarıdaki v7 test sonucudur.
+> Deneme sayısı az olduğu için kart üzerindeki sonuç bir doğruluk yüzdesi olarak verilmedi. Binlerce pencerelik test ölçümü yukarıdaki v7 test sonucudur.
 
 ## Sınırlamalar
 
@@ -522,7 +539,7 @@ Diğer kanıtlar [`report/figures/02-gurultu/`](report/figures/02-gurultu/) klas
 
 ## Edge Impulse telefon provası
 
-Motor verisi gelmeden önce Edge Impulse iş akışını öğrenmek için telefonun ivmeölçeriyle 3 sınıflı bir deneme yapıldı. Bu model karta gömülmeyecek. Amaç, aynı adımları motor verisiyle tekrarlamadan önce akışı ve ayarları tanımaktı.
+Motor verisi gelmeden önce Edge Impulse iş akışını öğrenmek için telefonun ivmeölçeriyle 3 sınıflı bir deneme yapıldı. Bu model karta gömülmedi. Amaç, aynı adımları motor verisiyle tekrarlamadan önce akışı ve ayarları tanımaktı.
 
 ### Ayarlar
 
@@ -548,7 +565,7 @@ Model, ESP32'nin kaynaklarının (520 KB RAM, 4 MB flash) çok küçük bir kıs
 
 ### Motor projesi için çıkarılan dersler
 
-- **Montajı ezberleme riski.** `masada` kayıtları feature explorer'da her kayıt için ayrı bir küme oluşturdu. Motor projesinde bu yüzden **test verisi ayrı bir oturumda toplanacak**.
+- **Montajı ezberleme riski.** `masada` kayıtları feature explorer'da her kayıt için ayrı bir küme oluşturdu. Motor projesinde bu yüzden **test verisi ayrı bir oturumda toplandı**.
 - **Validation doğruluğu iyimserdir.** Validation pencereleri eğitim pencereleriyle aynı kayıtlardan kesiliyor ve üst üste biniyor. Asıl ölçüt, hiç görülmemiş kayıtlarla yapılan testtir.
 - **%100 beklenmemeli.** Önemli olan, karışan sınıfları confusion matrix üzerinden yorumlamak. (Motor projesinde en çok karışan çift `dengesizlik` → `asiri_yuk` oldu.)
 - **Motor için ayarlar:** Planlanan 1000 Hz yerine gürültü nedeniyle **500 Hz** seçildi. Motorun dönme frekansı %40–60 hızlarda 250 Hz'in (Nyquist sınırı) altında kalıyor. Pencere 1000 ms.
